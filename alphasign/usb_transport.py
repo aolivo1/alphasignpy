@@ -14,10 +14,15 @@ from .exceptions import ConnectionError
 class USBTransport:
     """A paced USB bulk connection with buffered reads."""
 
-    def __init__(self, vendor_id: int, product_id: int, timeout: float) -> None:
-        if timeout <= 0:
-            raise ValueError("USB timeout must be greater than zero.")
+    def __init__(
+        self, vendor_id: int, product_id: int, timeout: float, write_timeout: float | None = None
+    ) -> None:
+        if timeout <= 0 or (write_timeout is not None and write_timeout <= 0):
+            raise ValueError("USB timeouts must be greater than zero.")
         self.timeout_ms = max(1, int(timeout * 1000))
+        self.write_timeout_ms = (
+            self.timeout_ms if write_timeout is None else max(1, int(write_timeout * 1000))
+        )
         self.buffer = bytearray()
         self.device: usb.core.Device | None = None
         backend = libusb_package.get_libusb1_backend()
@@ -64,7 +69,7 @@ class USBTransport:
         try:
             for offset in range(0, len(data), 32):
                 chunk = data[offset : offset + 32]
-                written = self.device.write(0x02, chunk, timeout=self.timeout_ms)
+                written = self.device.write(0x02, chunk, timeout=self.write_timeout_ms)
                 if written != len(chunk):
                     raise ConnectionError(f"Short USB write: {written} of {len(chunk)} bytes.")
                 if offset + len(chunk) < len(data):
@@ -90,3 +95,16 @@ class USBTransport:
         result = bytes(self.buffer[:size])
         del self.buffer[:size]
         return result
+
+    def clear_input(self) -> None:
+        if self.device is None:
+            raise ConnectionError("USB sign is not open.")
+        self.buffer.clear()
+        try:
+            for _ in range(32):
+                self.device.read(0x82, 512, timeout=250)
+        except usb.core.USBTimeoutError:
+            return
+        except usb.core.USBError as exc:
+            raise ConnectionError(f"USB input drain failed: {exc}") from exc
+        raise ConnectionError("USB input did not drain before the query.")

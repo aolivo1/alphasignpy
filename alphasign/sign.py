@@ -187,7 +187,12 @@ class Sign(metaclass=Singleton):
         self._ser.dtr = dtr
 
     def open_usb(
-        self, *, vendor_id: int = 0x8765, product_id: int = 0x1234, timeout: float = 1.0
+        self,
+        *,
+        vendor_id: int = 0x8765,
+        product_id: int = 0x1234,
+        timeout: float = 1.0,
+        write_timeout: float | None = None,
     ) -> None:
         """Open a compatible USB bulk sign; install the ``usb`` extra first.
 
@@ -195,6 +200,7 @@ class Sign(metaclass=Singleton):
             vendor_id: USB vendor ID (default: BetaBrite Prism).
             product_id: USB product ID (default: BetaBrite Prism).
             timeout: Transfer timeout in seconds, greater than zero.
+            write_timeout: Write timeout in seconds; defaults to ``timeout``.
         """
         try:
             from .usb_transport import USBTransport
@@ -203,7 +209,16 @@ class Sign(metaclass=Singleton):
                 raise
             raise ConnectionError("Install the fork with its [usb] extra to use USB.") from exc
         self.close()
-        self._usb = USBTransport(vendor_id, product_id, timeout)
+        self._usb = USBTransport(vendor_id, product_id, timeout, write_timeout)
+
+    def clear_input(self) -> None:
+        """Discard buffered and pending input before issuing a new request."""
+        if self._usb is not None:
+            self._usb.clear_input()
+        elif self._ser is not None and self._ser.is_open:
+            self._ser.reset_input_buffer()
+        else:
+            raise ConnectionError("Sign is not open.")
 
     def close(self) -> None:
         """Close the serial or USB connection if it is open."""

@@ -76,6 +76,31 @@ def test_usb_timeout_and_short_write_are_reported(usb_device):
     sign.close()
 
 
+def test_usb_clear_input_discards_pending_data_and_preserves_write_timeout(usb_device):
+    device, _ = usb_device
+    device.read.side_effect = [b"old", usb_core.USBTimeoutError("timeout")]
+    sign = Sign()
+    sign.open_usb(timeout=2, write_timeout=5)
+    sign.clear_input()
+    sign.write(b"test")
+    assert device.read.call_args_list == [
+        call(0x82, 512, timeout=250),
+        call(0x82, 512, timeout=250),
+    ]
+    device.write.assert_called_once_with(0x02, b"test", timeout=5000)
+    sign.close()
+
+
+def test_usb_clear_input_fails_when_stream_never_drains(usb_device):
+    device, _ = usb_device
+    device.read.return_value = b"old"
+    sign = Sign()
+    sign.open_usb()
+    with pytest.raises(ConnectionError, match="did not drain"):
+        sign.clear_input()
+    sign.close()
+
+
 def test_usb_open_rejects_missing_or_ambiguous_signs():
     sign = Sign()
     with (
