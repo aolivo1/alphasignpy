@@ -38,6 +38,7 @@ _log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from .packet import Packet
+    from .usb_transport import USBTransport
 
 
 # Default serial parameters per the protocol spec
@@ -81,6 +82,7 @@ class Sign(metaclass=Singleton):
         self._sign_type = sign_type
         self.address = address
         self._ser: serial.Serial | None = None
+        self._usb: USBTransport | None = None
         self._ack_nak_enabled: bool = False
         self._ack_nak_strict: bool = True
 
@@ -110,7 +112,9 @@ class Sign(metaclass=Singleton):
 
     @property
     def connection(self) -> str:
-        """Connection type string (currently always ``"serial"``)."""
+        """Connection type; USB while open, otherwise the sign's default."""
+        if self._usb is not None:
+            return "usb"
         return self._sign_type.connection
 
     def has_feature(self, feature: str) -> bool:
@@ -119,8 +123,8 @@ class Sign(metaclass=Singleton):
 
     @property
     def is_open(self) -> bool:
-        """``True`` if the serial port is currently open."""
-        return self._ser is not None and self._ser.is_open
+        """``True`` if a serial or USB connection is open."""
+        return self._usb is not None or (self._ser is not None and self._ser.is_open)
 
     # ------------------------------------------------------------------
     # Connection management
@@ -158,8 +162,7 @@ class Sign(metaclass=Singleton):
             ConnectionError: If the port cannot be opened.
         """
         # Close any existing connection first
-        if self._ser and self._ser.is_open:
-            self._ser.close()
+        self.close()
 
         if self.connection != "serial":
             raise ConnectionError(f"Unsupported connection type: {self.connection!r}")
@@ -183,8 +186,30 @@ class Sign(metaclass=Singleton):
 
         self._ser.dtr = dtr
 
+    def open_usb(
+        self, *, vendor_id: int = 0x8765, product_id: int = 0x1234, timeout: float = 1.0
+    ) -> None:
+        """Open a compatible USB bulk sign; install the ``usb`` extra first.
+
+        Args:
+            vendor_id: USB vendor ID (default: BetaBrite Prism).
+            product_id: USB product ID (default: BetaBrite Prism).
+            timeout: Transfer timeout in seconds, greater than zero.
+        """
+        try:
+            from .usb_transport import USBTransport
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"usb", "libusb_package"}:
+                raise
+            raise ConnectionError("Install the fork with its [usb] extra to use USB.") from exc
+        self.close()
+        self._usb = USBTransport(vendor_id, product_id, timeout)
+
     def close(self) -> None:
-        """Close the serial port if it is open."""
+        """Close the serial or USB connection if it is open."""
+        if self._usb is not None:
+            self._usb.close()
+            self._usb = None
         if self._ser and self._ser.is_open:
             self._ser.close()
 
@@ -199,7 +224,7 @@ class Sign(metaclass=Singleton):
     # ------------------------------------------------------------------
 
     def write(self, data: bytes) -> None:
-        """Write raw *data* bytes to the serial port.
+        """Write raw *data* bytes to the open connection.
 
         Args:
             data: Raw bytes to transmit.
@@ -207,6 +232,9 @@ class Sign(metaclass=Singleton):
         Raises:
             ConnectionError: If the port is not open.
         """
+        if self._usb is not None:
+            self._usb.write(data)
+            return
         if not self.is_open or self._ser is None:
             raise ConnectionError("Serial port is not open. Call open() first.")
         self._ser.write(data)
@@ -250,7 +278,7 @@ class Sign(metaclass=Singleton):
             self._check_ack()
 
     def read(self, size: int = 1) -> bytes:
-        """Read *size* bytes from the serial port.
+        """Read *size* bytes from the open connection.
 
         Args:
             size: Number of bytes to read.
@@ -261,6 +289,8 @@ class Sign(metaclass=Singleton):
         Raises:
             ConnectionError: If the port is not open.
         """
+        if self._usb is not None:
+            return self._usb.read(size)
         if not self.is_open or self._ser is None:
             raise ConnectionError("Serial port is not open. Call open() first.")
         return self._ser.read(size)
@@ -286,12 +316,12 @@ class Sign(metaclass=Singleton):
             ConnectionError: If the port is not open.
             TimeoutError: If ``raise_on_timeout=True`` and no response arrives.
         """
-        if not self.is_open or self._ser is None:
+        if not self.is_open:
             raise ConnectionError("Serial port is not open. Call open() first.")
 
         buf = b""
         while True:
-            byte = self._ser.read(1)
+            byte = self.read(1)
             if not byte:
                 # Serial timeout — sign sent nothing (or we reached end of data)
                 if not buf:
@@ -339,10 +369,13 @@ class Sign(metaclass=Singleton):
 
     @property
     def bytes_waiting(self) -> int:
-        """Number of bytes currently in the serial receive buffer.
+        """Number of bytes buffered locally for the active connection.
 
-        Returns ``0`` when the port is not open.
+        For USB, this excludes bytes still waiting on the device.
+        Returns ``0`` when the connection is not open.
         """
+        if self._usb is not None:
+            return len(self._usb.buffer)
         if not self.is_open or self._ser is None:
             return 0
         return self._ser.in_waiting
@@ -364,10 +397,7 @@ class Sign(metaclass=Singleton):
                 ACK nor NAK.
             TimeoutError: In strict mode, when no byte is received.
         """
-        if self._ser is None:
-            return
-
-        byte = self._ser.read(1)
+        byte = self.read(1)
 
         if not byte:
             # Sign did not respond within the serial timeout
@@ -382,11 +412,11 @@ class Sign(metaclass=Singleton):
         val = byte[0]
 
         if val == ACK:
-            self._ser.read(1)  # consume the status register byte
+            self.read(1)  # consume the status register byte
             return
 
         if val == NAK:
-            status_byte = self._ser.read(1)
+            status_byte = self.read(1)
             status = status_byte[0] if status_byte else 0
             raise NAKError(status)
 

@@ -28,6 +28,30 @@ Full API documentation is available at [https://lancereinsmith.github.io/alphasi
 pip install alphasignpy
 ```
 
+For a compatible USB bulk BetaBrite Prism, install this fork from its checkout
+with `pip install -e ".[usb]"`.
+Use `sign.open_usb()` instead of `sign.open(...)`; the default USB identifiers
+are `8765:1234`. Exactly one matching sign must be connected and accessible.
+Windows requires a compatible USB driver, such as WinUSB; macOS and Linux
+driver and permissions requirements have not been verified.
+
+```python
+from alphasign import Packet, ReadSpecialFunction, Sign, SpecialFunction
+
+sign = Sign()
+try:
+    sign.open_usb()
+    sign.send(Packet().add(ReadSpecialFunction(SpecialFunction.GENERAL_INFO)))
+    response = sign.read_response(raise_on_timeout=True)
+finally:
+    sign.close()
+```
+
+USB reads return the sign's response as-is; they do not establish that it has
+a valid checksum. Picture responses on the tested Prism lack a checksum, so
+their pixels cannot be verified by checksum. Memory-configuration commands can
+erase existing sign files.
+
 ## Quick Start
 
 ```python
